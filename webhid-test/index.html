@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shure MV7+ ミュートボタンテスト</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #111619; color: #eef4f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(100% - 2rem, 900px); margin: clamp(2rem, 8vw, 5rem) auto; }
+    h1 { font-size: clamp(1.65rem, 5vw, 2.65rem); line-height: 1.2; margin: 0 0 .8rem; }
+    h2 { font-size: 1.15rem; margin: 0; }
+    p { margin: 0; line-height: 1.6; }
+    .help { color: #aebdb8; }
+    section { background: #192124; border: 1px solid #374449; border-radius: 14px; padding: clamp(1rem, 3vw, 1.6rem); margin-top: 1.25rem; }
+    .controls, .heading { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+    .controls { margin: 1rem 0; }
+    .heading { justify-content: space-between; }
+    button { font: inherit; font-weight: 650; padding: .6rem .9rem; min-height: 44px; border: 1px solid #546469; border-radius: 7px; color: inherit; background: #263338; cursor: pointer; }
+    button.primary { background: #a8e1c4; border-color: #a8e1c4; color: #14251d; }
+    button:disabled { opacity: .5; cursor: default; }
+    button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+    .status { color: #b8ebcf; }
+    .error { color: #ffc0ad; }
+    .summary { margin: .8rem 0; font-weight: 650; }
+    .table { max-height: 22rem; overflow: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+    th, td { text-align: left; padding: .65rem .5rem; border-bottom: 1px solid #374449; }
+    th { color: #b9c7c3; background: #192124; position: sticky; top: 0; }
+    td:nth-child(-n+3) { font-family: ui-monospace, monospace; }
+    code { color: #b8ebcf; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Shure MV7+ ミュートボタンテスト</h1>
+    <p class="help">USBで接続したMV7+の物理ボタンを押して、ブラウザが受信したWebHIDレポートを確認します。</p>
+
+    <section aria-labelledby="connection-title">
+      <h2 id="connection-title">デバイス接続</h2>
+      <div class="controls">
+        <button id="connect" class="primary" disabled>MV7+を選択</button>
+        <button id="offhook" disabled>Off-Hookを送信</button>
+        <button id="disconnect" disabled>切断</button>
+      </div>
+      <p id="status" class="status" role="status">WebHIDを確認中</p>
+    </section>
+
+    <section aria-labelledby="log-title">
+      <div class="heading">
+        <h2 id="log-title">受信ログ</h2>
+        <button id="clear" disabled>ログを消去</button>
+      </div>
+      <p class="help">押下は <code>0x04</code> / <code>02</code>、解放は <code>0x04</code> / <code>00</code> が目安です。</p>
+      <p id="summary" class="summary" role="status">押下 0 回</p>
+      <div class="table" role="region" aria-label="受信したレポートの一覧" tabindex="0">
+        <table>
+          <thead><tr><th scope="col">受信時刻</th><th scope="col">Report ID</th><th scope="col">データ (hex)</th><th scope="col">判定</th></tr></thead>
+          <tbody id="reports"></tbody>
+        </table>
+      </div>
+      <p id="empty" class="help">受信を待っています。</p>
+    </section>
+  </main>
+  <script>
+    const MV7_PLUS = { vendorId: 0x14ed, productId: 0x1019 };
+    const TELEPHONY_REPORT = 0x04;
+    const OFF_HOOK_REPORT = 0x05;
+    const MUTE_MASK = 0x02;
+    const MAX_REPORTS = 200;
+
+    const connect = document.querySelector('#connect');
+    const offHook = document.querySelector('#offhook');
+    const disconnect = document.querySelector('#disconnect');
+    const status = document.querySelector('#status');
+    const summary = document.querySelector('#summary');
+    const clear = document.querySelector('#clear');
+    const reports = document.querySelector('#reports');
+    const empty = document.querySelector('#empty');
+
+    const hid = window.isSecureContext ? navigator.hid : undefined;
+    let device = null;
+    let busy = false;
+    let offHookSent = false;
+    let pressedCount = 0;
+
+    function setStatus(message, error = false) {
+      status.textContent = message;
+      status.classList.toggle('error', error);
+    }
+
+    function updateControls() {
+      connect.disabled = !hid || busy || Boolean(device);
+      offHook.disabled = busy || !device || offHookSent;
+      disconnect.disabled = busy || !device;
+    }
+
+    function hex(value) {
+      return value.toString(16).padStart(2, '0').toUpperCase();
+    }
+
+    function receiveReport({ device: source, reportId, data }) {
+      if (source !== device) return;
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      let label = 'その他';
+      if (reportId === TELEPHONY_REPORT && bytes.length > 0) {
+        if (bytes[0] & MUTE_MASK) {
+          label = 'ミュートボタン押下';
+          pressedCount += 1;
+          summary.textContent = `押下 ${pressedCount} 回`;
+        } else {
+          label = 'ミュートビットなし';
+        }
+      }
+
+      const now = new Date();
+      const row = reports.insertRow(0);
+      const time = `${now.toLocaleTimeString('ja-JP')}.${String(now.getMilliseconds()).padStart(3, '0')}`;
+      const payload = Array.from(bytes, hex).join(' ') || '—';
+      for (const value of [time, `0x${hex(reportId)}`, payload, label]) {
+        row.insertCell().textContent = value;
+      }
+      if (reports.rows.length > MAX_REPORTS) reports.deleteRow(-1);
+      empty.hidden = true;
+      clear.disabled = false;
+    }
+
+    connect.addEventListener('click', async () => {
+      busy = true;
+      updateControls();
+      try {
+        const [selected] = await hid.requestDevice({ filters: [MV7_PLUS] });
+        if (!selected) {
+          setStatus('MV7+が選択されませんでした。');
+          return;
+        }
+        await selected.open();
+        device = selected;
+        device.addEventListener('inputreport', receiveReport);
+        setStatus(`${device.productName || 'Shure MV7+'} を接続しました。ボタンを押して反応がなければ、Off-Hookを送信してください。`);
+      } catch (error) {
+        setStatus(`接続できませんでした（${error.message}）`, true);
+      } finally {
+        busy = false;
+        updateControls();
+      }
+    });
+
+    offHook.addEventListener('click', async () => {
+      const current = device;
+      busy = true;
+      updateControls();
+      try {
+        await current.sendReport(OFF_HOOK_REPORT, Uint8Array.of(0x01));
+        if (device === current) {
+          offHookSent = true;
+          setStatus('Off-Hook（0x05 / 01）を送信しました。マイク本体のボタンを押してください。');
+        }
+      } catch (error) {
+        if (device === current) setStatus(`Off-Hookを送信できませんでした（${error.message}）`, true);
+      } finally {
+        busy = false;
+        updateControls();
+      }
+    });
+
+    function releaseDevice(current) {
+      current.removeEventListener('inputreport', receiveReport);
+      device = null;
+      offHookSent = false;
+      updateControls();
+    }
+
+    disconnect.addEventListener('click', async () => {
+      const current = device;
+      busy = true;
+      updateControls();
+      let resetError;
+      try {
+        if (offHookSent) {
+          try {
+            await current.sendReport(OFF_HOOK_REPORT, Uint8Array.of(0x00));
+            offHookSent = false;
+          } catch (error) {
+            resetError = error;
+          }
+        }
+        await current.close();
+        if (device === current) {
+          releaseDevice(current);
+          if (resetError) {
+            setStatus(`切断しました。Off-Hookの解除は失敗しました（${resetError.message}）`, true);
+          } else {
+            setStatus('切断しました。');
+          }
+        }
+      } catch (error) {
+        if (device === current) setStatus(`切断できませんでした（${error.message}）`, true);
+      } finally {
+        busy = false;
+        updateControls();
+      }
+    });
+
+    hid?.addEventListener('disconnect', ({ device: disconnected }) => {
+      if (disconnected !== device) return;
+      releaseDevice(disconnected);
+      setStatus('MV7+のUSB接続が切れました。');
+    });
+
+    clear.addEventListener('click', () => {
+      reports.replaceChildren();
+      pressedCount = 0;
+      summary.textContent = '押下 0 回';
+      empty.hidden = false;
+      clear.disabled = true;
+    });
+
+    if (hid) {
+      setStatus('MV7+をUSBで接続し、ブラウザの選択画面で許可してください。');
+    } else {
+      setStatus('WebHIDを利用できません。USB接続しているPCのChromeまたはEdgeで、localhostから開いてください。', true);
+    }
+    updateControls();
+  </script>
+</body>
+</html>

@@ -125,6 +125,16 @@ journalctl --user -u hid-telephony-bridge -f
 systemctl --user restart hid-telephony-bridge
 ```
 
+### Browser test for the Shure MV7+
+
+From the repository root, serve the standalone WebHID test page:
+
+```bash
+python3 -m http.server 8765 --bind 127.0.0.1 --directory webhid-test
+```
+
+Open [localhost:8765](http://localhost:8765) in desktop Chrome or Edge on the computer where the MV7+ is connected. Select the mic, then press and release its physical mute button. If the log stays empty, click **Off-Hookを送信** and try again. Report `0x04` with data `02` indicates a press, and `00` is the typical release. Click **切断** to end the test and clear Off-Hook if the page enabled it.
+
 ### Options
 
 ```
